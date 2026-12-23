@@ -1,0 +1,1258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>小技 · 四般冷艺</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@400;500;600;700;900&display=swap">
+<style>
+  :root{ --ink:#221f19; --paper:#ece0c8; --red:#a8321e; }
+  *{ margin:0; padding:0; box-sizing:border-box; }
+  html,body{ width:100%; height:100%; overflow:hidden; background:#17140f; }
+  body{ display:flex; align-items:center; justify-content:center; font-family:"Noto Serif SC","Songti SC","STSong",serif; }
+  #cv{ display:block; box-shadow:0 24px 80px rgba(0,0,0,.65); touch-action:none; cursor:default; }
+  #veil{ position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+         background:radial-gradient(circle at 50% 45%, #2a241c 0%, #14110d 70%); color:#e8dbc2; z-index:9;
+         transition:opacity .55s ease; }
+  #veil .t{ font-size:64px; letter-spacing:18px; font-weight:700; text-indent:18px; }
+  #veil .s{ margin-top:18px; font-size:15px; letter-spacing:6px; color:#9c8e74; text-indent:6px; }
+  #veil .bar{ margin-top:38px; width:220px; height:2px; background:rgba(232,219,194,.16); overflow:hidden; }
+  #veil .bar i{ display:block; height:100%; width:0%; background:#a8321e; transition:width .3s ease; }
+  #veil.off{ opacity:0; pointer-events:none; }
+</style>
+</head>
+<body>
+<canvas id="cv" width="1280" height="720"></canvas>
+<div id="veil"><div class="t">小技</div><div class="s">磨墨 · 备丝 · 点灯</div><div class="bar"><i></i></div></div>
+<script>
+/* ============================================================
+   《小技 · 四般冷艺》
+   木射 / 糖画 / 缂丝 / 牵星术 —— 四关独立，无叙事串联
+   画：Canvas 2D；音：Karplus-Strong 拨弦 + 木石打击合成
+   ============================================================ */
+
+const W = 1280, H = 720;
+const HOST = '';
+const A = {
+  img: { title:'images/title.jpg', mushi:'images/mushi.jpg', tanghua:'images/tanghua.jpg',
+         kesi:'images/kesi.jpg', qianxing:'images/qianxing.jpg' },
+  bgm: { menu:'audio/bgm_menu.wav', mushi:'audio/bgm_mushi.wav', tanghua:'audio/bgm_tanghua.wav',
+         kesi:'audio/bgm_kesi.wav', qianxing:'audio/bgm_qianxing.wav' },
+  sfx: { hit:'audio/sfx_hit.wav', bad:'audio/sfx_bad.wav', break:'audio/sfx_break.wav',
+         loom:'audio/sfx_loom.wav', win:'audio/sfx_win.wav', fail:'audio/sfx_fail.wav',
+         bell:'audio/sfx_bell.wav', tap:'audio/sfx_tap.wav', sugar:'audio/sfx_sugar.wav' }
+};
+const C = { ink:'#221f19', ink2:'#4a4235', paper:'#ece0c8', paper2:'#ddcdae', red:'#a8321e',
+            red2:'#c2452c', blue:'#2f5b6e', green:'#4b6b4f', gold:'#c8912f', gold2:'#e8bd68', mute:'#8a7f6b' };
+const F = (w, s) => `${w || 400} ${s}px "Noto Serif SC","Songti SC","STSong",serif`;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const IMG = {}, SFX = {};
+let muted = false, unlocked = false, bgmEl = null, bgmName = null;
+let scene = null, HOT = [], M = { x:-99, y:-99 }, shakeT = 0;
+
+/* ---------------- 自适应 ---------------- */
+function fit(){
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = (W * s) + 'px';
+  cv.style.height = (H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+function pt(e){
+  const r = cv.getBoundingClientRect();
+  return { x:(e.clientX - r.left) / r.width * W, y:(e.clientY - r.top) / r.height * H };
+}
+
+/* ---------------- 声音 ---------------- */
+function initAudio(){
+  for (const k in A.sfx){ const a = new Audio(HOST + A.sfx[k]); a.preload = 'auto'; SFX[k] = a; }
+}
+function sfx(k, v){
+  if (muted || !unlocked) return;
+  const a = SFX[k]; if (!a) return;
+  const c = a.cloneNode(); c.volume = (v === undefined ? .75 : v);
+  c.play().catch(()=>{});
+}
+function bgm(k){
+  if (bgmName === k) return;
+  bgmName = k;
+  if (bgmEl){ bgmEl.pause(); bgmEl = null; }
+  if (!k || muted || !unlocked) return;
+  const a = new Audio(HOST + A.bgm[k]);
+  a.loop = true; a.volume = .32; bgmEl = a;
+  a.play().catch(()=>{});
+}
+function unlock(){
+  if (unlocked) return;
+  unlocked = true;
+  const k = (scene && scene.bgm) || 'menu';
+  bgmName = null; bgm(k);
+}
+function toggleMute(){
+  muted = !muted;
+  if (muted){ if (bgmEl){ bgmEl.pause(); bgmEl = null; } bgmName = null; }
+  else { const k = (scene && scene.bgm) || 'menu'; bgmName = null; bgm(k); }
+  sfx('tap', .5);
+}
+
+/* ---------------- 纸纹与暗角 ---------------- */
+const grain = (()=>{
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const d = g.createImageData(W, H), p = d.data;
+  for (let i = 0; i < p.length; i += 4){
+    const v = 150 + Math.random() * 105;
+    p[i] = v; p[i+1] = v * .97; p[i+2] = v * .88; p[i+3] = 16;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+})();
+let vign = null;
+function vignette(){
+  if (vign) return vign;
+  const g = ctx.createRadialGradient(W/2, H/2, H * 0.35, W/2, H/2, H * 0.95);
+  g.addColorStop(0, 'rgba(30,24,16,0)');
+  g.addColorStop(1, 'rgba(30,24,16,0.55)');
+  vign = g; return g;
+}
+
+/* ---------------- 绘制基础 ---------------- */
+function text(s, x, y, size, color, o){
+  o = o || {};
+  ctx.save();
+  ctx.font = F(o.w, size);
+  ctx.fillStyle = color;
+  ctx.textAlign = o.align || 'left';
+  ctx.textBaseline = o.base || 'alphabetic';
+  if (o.ls) ctx.letterSpacing = o.ls;
+  if (o.alpha !== undefined) ctx.globalAlpha = o.alpha;
+  ctx.fillText(s, x, y);
+  ctx.restore();
+}
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+function paperCard(x, y, w, h, alpha){
+  ctx.save();
+  ctx.shadowColor = 'rgba(10,8,4,.45)'; ctx.shadowBlur = 26; ctx.shadowOffsetY = 8;
+  ctx.fillStyle = 'rgba(238,228,206,' + (alpha === undefined ? .96 : alpha) + ')';
+  rr(x, y, w, h, 6); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = 'rgba(60,48,32,.28)'; ctx.lineWidth = 1;
+  rr(x + 5, y + 5, w - 10, h - 10, 4); ctx.stroke();
+  ctx.restore();
+}
+function seal(x, y, s, chars){
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(-0.035);
+  ctx.fillStyle = C.red; ctx.globalAlpha = .92;
+  rr(0, 0, s, s, 3); ctx.fill();
+  ctx.globalAlpha = 1;
+  const n = chars.length, fs = s / n * 0.72;
+  for (let i = 0; i < n; i++) text(chars[i], s/2, s/2 + (i - (n-1)/2) * fs * 1.02, fs, '#f2e6d2', { align:'center', base:'middle', w:700 });
+  ctx.restore();
+}
+function over(x, y, w, h){ return M.x >= x && M.x <= x + w && M.y >= y && M.y <= y + h; }
+function btn(x, y, w, h, label, fn, o){
+  o = o || {};
+  const hv = over(x, y, w, h);
+  ctx.save();
+  ctx.fillStyle = hv ? 'rgba(168,50,30,.94)' : (o.fill || 'rgba(246,238,220,.9)');
+  ctx.shadowColor = 'rgba(20,14,8,.35)'; ctx.shadowBlur = hv ? 16 : 8; ctx.shadowOffsetY = 3;
+  rr(x, y, w, h, 4); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = hv ? 'rgba(255,235,210,.5)' : 'rgba(70,55,35,.35)'; ctx.lineWidth = 1;
+  rr(x + 3, y + 3, w - 6, h - 6, 3); ctx.stroke();
+  ctx.restore();
+  text(label, x + w/2, y + h/2 + 1, o.size || 19, hv ? '#fdf3e2' : C.ink, { align:'center', base:'middle', w:500, ls: o.ls || '2px' });
+  HOT.push({ x, y, w, h, fn });
+}
+function clickHot(p){
+  for (let i = HOT.length - 1; i >= 0; i--){
+    const h = HOT[i];
+    if (p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h){ h.fn(); return true; }
+  }
+  return false;
+}
+function cover(img, alpha, tint){
+  if (!img) return;
+  const r = Math.max(W / img.width, H / img.height);
+  const w = img.width * r, h = img.height * r;
+  ctx.drawImage(img, (W - w)/2, (H - h)/2, w, h);
+  if (alpha){
+    ctx.fillStyle = 'rgba(20,16,10,' + alpha + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (tint){ ctx.fillStyle = tint; ctx.fillRect(0, 0, W, H); }
+}
+function wrap(s, maxW, size, weight){
+  ctx.save(); ctx.font = F(weight || 400, size);
+  const out = []; let line = '';
+  for (const ch of s){
+    if (ch === '\n'){ out.push(line); line = ''; continue; }
+    if (ctx.measureText(line + ch).width > maxW){ out.push(line); line = ch; }
+    else line += ch;
+  }
+  if (line) out.push(line);
+  ctx.restore();
+  return out;
+}
+function hint(t){
+  ctx.save();
+  ctx.font = F(400, 15);
+  ctx.fillStyle = 'rgba(20,16,10,.42)';
+  const w = Math.max(320, ctx.measureText(t).width + 60);
+  rr(W/2 - w/2, H - 54, w, 34, 17); ctx.fill();
+  ctx.restore();
+  text(t, W/2, H - 31, 15, 'rgba(240,230,210,.92)', { align:'center', base:'middle', ls:'1px' });
+}
+function titleBar(t, sub){
+  text(t, 46, 62, 30, C.paper, { w:700, ls:'8px' });
+  if (sub) text(sub, 48, 88, 13, 'rgba(236,224,200,.55)', { ls:'2px' });
+  ctx.save(); ctx.strokeStyle = 'rgba(236,224,200,.22)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(46, 100); ctx.lineTo(112, 100); ctx.stroke(); ctx.restore();
+  btn(W - 110, 16, 64, 26, '归 返', ()=>{ sfx('tap', .5); go(MENU); }, { size:12, ls:'1px' });
+}
+function shake(v){ shakeT = v; }
+function floatText(list, dt){
+  for (let i = list.length - 1; i >= 0; i--){
+    const f = list[i]; f.t += dt; f.y -= 34 * dt;
+    if (f.t > 1.1) list.splice(i, 1);
+  }
+}
+
+/* ---------------- 场景切换 ---------------- */
+function go(s){
+  if (scene && scene.exit) scene.exit();
+  scene = s; HOT = [];
+  if (s.enter) s.enter();
+  if (s.bgm) bgm(s.bgm);
+}
+
+/* ============================================================
+   关卡表
+   ============================================================ */
+const LEVELS = [
+  { id:1, num:'壹', name:'木射', verb:'投', bgm:'mushi', img:'mushi',
+    lead:'十五根木柱，朱书善字，墨书恶字。撞善者得，撞恶者失。',
+    brief:'木射，又名十五柱球，唐代盛于长安。十五柱以朱墨两色分书「仁义礼智信」与「慢傲佞贪滥」，球中朱柱得分，中墨柱扣分。一场球，也是一次取舍。' },
+  { id:2, num:'贰', name:'糖画', verb:'画', bgm:'tanghua', img:'tanghua',
+    lead:'铜勺为笔，石板为纸。糖浆倾出不能断，一笔通到底。',
+    brief:'糖画以铜勺为笔、以石板为纸，糖浆自勺口垂下，须一气连成。断一笔，便废一勺糖；所以图形越是绕，越见功夫。' },
+  { id:3, num:'叁', name:'缂丝', verb:'排', bgm:'kesi', img:'kesi',
+    lead:'通经断纬，小梭逐色。每换一色，背面留一个断头。',
+    brief:'缂丝「通经断纬」，纬线不贯通全幅，遇色即断。每换一次梭，背面便多一个断头——所以缂丝按寸论价，不是丝贵，是断头多。' },
+  { id:4, num:'肆', name:'牵星术', verb:'算', bgm:'qianxing', img:'qianxing',
+    lead:'十二块乌木尺，量一颗星。几指之差，船便偏了千里。',
+    brief:'过洋牵星，以十二块乌木尺量星之高：板下缘贴水平，上缘切星，得几指，便知船在几度。郑和的船队没有经纬仪，只有这一块木头。' }
+];
+
+const progress = {};
+
+const MENU = {
+  bgm:'menu',
+  enter(){ this.t = 0; },
+  update(dt){ this.t += dt; },
+  draw(){
+    cover(IMG.title, .14, 'rgba(28,20,12,.06)');
+    ctx.fillStyle = grain; ctx.globalAlpha = .55; ctx.fillRect(0,0,W,H); ctx.globalAlpha = 1;
+
+    text('小技', W/2, 118, 76, '#f0e4cb', { align:'center', w:900, ls:'26px' });
+    ctx.save(); ctx.strokeStyle = 'rgba(200,145,47,.75)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(W/2 - 132, 146); ctx.lineTo(W/2 + 132, 146); ctx.stroke(); ctx.restore();
+    text('四 般 冷 艺', W/2, 176, 15, 'rgba(232,219,194,.72)', { align:'center', ls:'8px' });
+    text('木射 · 糖画 · 缂丝 · 牵星　——　四关各自独立，任选其一', W/2, 204, 13, 'rgba(232,219,194,.42)', { align:'center', ls:'1px' });
+
+    const cw = 250, ch = 268, gap = 28, x0 = (W - (cw*4 + gap*3)) / 2, y0 = 268;
+    LEVELS.forEach((L, i) => {
+      const x = x0 + i * (cw + gap), y = y0;
+      const hv = over(x, y, cw, ch);
+      const lift = hv ? -6 : 0;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = hv ? 30 : 18; ctx.shadowOffsetY = hv ? 14 : 9;
+      ctx.fillStyle = hv ? 'rgba(244,234,212,.97)' : 'rgba(238,228,206,.9)';
+      rr(x, y + lift, cw, ch, 5); ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.fillStyle = hv ? C.red : 'rgba(168,50,30,.8)';
+      ctx.fillRect(x, y + lift, cw, 3);
+      ctx.restore();
+
+      const done = progress[L.id];
+      text(L.num, x + 22, y + 52 + lift, 15, 'rgba(90,74,52,.55)', { w:600, ls:'2px' });
+      text(L.name, x + 22, y + 100 + lift, 34, C.ink, { w:700, ls:'4px' });
+      text(L.verb, x + cw - 26, y + 98 + lift, 40, 'rgba(168,50,30,.24)', { align:'right', w:700 });
+
+      wrap(L.lead, cw - 46, 14).forEach((ln, k) => text(ln, x + 22, y + 140 + lift + k * 24, 14, C.ink2, { alpha:.85 }));
+
+      ctx.save(); ctx.strokeStyle = 'rgba(90,74,52,.2)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x + 22, y + ch - 52 + lift); ctx.lineTo(x + cw - 22, y + ch - 52 + lift); ctx.stroke(); ctx.restore();
+
+      text(done ? '已试 · ' + done : '未试', x + 22, y + ch - 24 + lift, 13, done ? C.red : C.mute, { ls:'1px' });
+      if (hv) text('入 局 ›', x + cw - 22, y + ch - 24 + lift, 13, C.red, { align:'right', ls:'1px' });
+
+      HOT.push({ x, y, w:cw, h:ch, fn:()=>{ sfx('tap', .6); go(makeIntro(i)); } });
+    });
+
+    seal(W - 92, H - 92, 46, '小技');
+    const my = H - 60;
+    text(muted ? '◼ 静音' : '♪ 有声', 40, my, 13, muted ? 'rgba(232,219,194,.45)' : 'rgba(232,219,194,.8)', { base:'middle', ls:'2px' });
+    HOT.push({ x:32, y:my - 14, w:80, h:28, fn:toggleMute });
+  },
+  down(p){ unlock(); },
+  up(p){ clickHot(p); }
+};
+
+/* ---------------- 题解页 ---------------- */
+function makeIntro(i){
+  const L = LEVELS[i];
+  return {
+    bgm: L.bgm,
+    enter(){},
+    update(){},
+    draw(){
+      cover(IMG[L.img], .55, 'rgba(22,16,10,.32)');
+      paperCard(190, 118, 900, 486);
+      text(L.num, 250, 210, 20, 'rgba(120,100,70,.6)', { w:600, ls:'4px' });
+      text(L.name, 250, 292, 52, C.ink, { w:700, ls:'10px' });
+      text(L.verb, 250 + 62 + (L.name.length - 2) * 52, 286, 30, 'rgba(168,50,30,.45)', { w:700 });
+
+      ctx.save(); ctx.strokeStyle = 'rgba(120,100,70,.35)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(250, 320); ctx.lineTo(1030, 320); ctx.stroke(); ctx.restore();
+
+      wrap(L.brief, 760, 17, 400).forEach((ln, k) => text(ln, 250, 366 + k * 34, 17, C.ink2, { alpha:.92 }));
+
+      btn(250, 528, 150, 48, '开 始', ()=>{ sfx('tap', .6); go(makeLevel(i)); });
+      btn(412, 528, 150, 48, '归 返', ()=>{ sfx('tap', .6); go(MENU); }, { fill:'rgba(226,213,182,.7)' });
+      seal(1006, 500, 52, '冷艺');
+    },
+    down(p){ unlock(); },
+    up(p){ clickHot(p); }
+  };
+}
+
+function makeLevel(i){ return [L1, L2, L3, L4][i]; }
+
+/* ============================================================
+   结算卡（四关共用）
+   ============================================================ */
+function drawResult(res, retry){
+  ctx.fillStyle = 'rgba(18,13,8,.74)'; ctx.fillRect(0, 0, W, H);
+  const w = 580, h = 374, x = (W - w)/2, y = (H - h)/2;
+  paperCard(x, y, w, h);
+  text(res.title, x + w/2, y + 92, 44, C.ink, { align:'center', w:700, ls:'6px' });
+  ctx.save(); ctx.strokeStyle = 'rgba(168,50,30,.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x + w/2 - 70, y + 116); ctx.lineTo(x + w/2 + 70, y + 116); ctx.stroke(); ctx.restore();
+  res.lines.forEach((ln, k) => text(ln, x + w/2, y + 154 + k * 32, 17, C.ink2, { align:'center', alpha:.94 }));
+  if (res.note){
+    wrap(res.note, w - 110, 13).forEach((ln, k) => text(ln, x + w/2, y + 218 + k * 22, 13, C.mute, { align:'center' }));
+  }
+  btn(x + 138, y + h - 70, 150, 48, res.retryLabel || '再来一次', ()=>{ sfx('tap', .6); retry(); });
+  btn(x + 300, y + h - 70, 150, 48, '归 返', ()=>{ sfx('tap', .6); go(MENU); }, { fill:'rgba(226,213,182,.75)' });
+}
+
+/* ============================================================
+   第一关 · 木射
+   ============================================================ */
+const HZ = 330, NY = 700;
+function pj(x, z){
+  const s = 1 - .60 * z;
+  return { x: W/2 + x * 380 * s, y: NY - z * (NY - HZ), s };
+}
+const GOOD_CH = '仁义礼智信温良恭俭让'.split('');
+const BAD_CH = '慢傲佞贪滥'.split('');
+
+function buildPillars(){
+  const rows = [0.24, 0.42, 0.60, 0.78, 0.94];
+  const pat = [[1,1,1],[0,1,0],[1,0,1],[0,1,0],[1,1,1]];
+  const out = []; let gi = 0, bi = 0;
+  rows.forEach((z, ri) => {
+    [-0.52, 0, 0.52].forEach((x, ci) => {
+      const good = pat[ri][ci] === 1;
+      out.push({ x, z, good, ch: good ? GOOD_CH[gi++] : BAD_CH[bi++], ang:0, down:false });
+    });
+  });
+  return out;
+}
+
+const L1 = {
+  bgm:'mushi',
+  enter(){
+    this.t = 0; this.score = 0; this.good = 0; this.bad = 0; this.balls = 3;
+    this.phase = 'aim'; this.drag = null; this.haltT = 0; this.res = null;
+    this.floats = []; this.trail = [];
+    this.ball = { x:0, z:0.18, vx:0, vz:0 };
+    this.pillars = buildPillars();
+    this.msg = '按住朝场内方向拖出，松手投球';
+  },
+  update(dt){
+    this.t += dt;
+    floatText(this.floats, dt);
+    const b = this.ball;
+    if (this.phase === 'roll'){
+      b.x += b.vx * dt; b.z += b.vz * dt;
+      const fr = Math.exp(-1.15 * dt); b.vx *= fr; b.vz *= fr;
+      if (b.x > 1.18){ b.x = 1.18; b.vx *= -.68; }
+      if (b.x < -1.18){ b.x = -1.18; b.vx *= -.68; }
+      for (const p of this.pillars){
+        if (p.down) continue;
+        const dx = b.x - p.x, dz = b.z - p.z;
+        if (dx*dx + dz*dz < .0112){
+          p.down = true; p.ang = 0;
+          const sc = pj(p.x, p.z);
+          if (p.good){ this.good++; this.score += 2; sfx('hit', .85); this.floats.push({ x:sc.x, y:sc.y - 90*sc.s, txt:'+' + p.ch, c:'#c2452c', t:0 }); }
+          else { this.bad++; this.score -= 3; sfx('bad', .9); shake(5); this.floats.push({ x:sc.x, y:sc.y - 90*sc.s, txt:'−' + p.ch, c:'#3a352c', t:0 }); }
+          const n = Math.hypot(dx, dz) || 1, nx = dx/n, nz = dz/n;
+          const dot = b.vx*nx + b.vz*nz;
+          b.vx = (b.vx - 2*dot*nx) * .55; b.vz = (b.vz - 2*dot*nz) * .55;
+        }
+      }
+      this.trail.push({ x:b.x, z:b.z, a:1 });
+      if (this.trail.length > 26) this.trail.shift();
+      const sp = Math.hypot(b.vx, b.vz);
+      if (b.z > 1.16 || b.z < -.32 || sp < .05){
+        this.haltT += dt;
+        if (this.haltT > .55) this.endBall();
+      } else this.haltT = 0;
+    }
+    for (const p of this.pillars) if (p.down && p.ang < Math.PI/2) p.ang = Math.min(Math.PI/2, p.ang + dt * 7.5);
+  },
+  endBall(){
+    this.haltT = 0; this.trail = [];
+    if (this.balls > 0){
+      this.phase = 'aim';
+      this.ball = { x:0, z:0.18, vx:0, vz:0 };
+      this.msg = '余 ' + this.balls + ' 球';
+    } else {
+      this.phase = 'done'; this.finish();
+    }
+  },
+  finish(){
+    if (this.res) return;
+    const s = Math.max(0, this.score);
+    let tier, note;
+    if (s >= 8){ tier = '君子之射'; note = '发而不失正鹄者，其唯贤者乎——射不是比力气，是比取舍。'; }
+    else if (s >= 4){ tier = '知礼'; note = '知道该打哪一根、该绕开哪一根，就算入门了。'; }
+    else if (s >= 1){ tier = '中规'; note = '打得中，却打得太顺——好打的柱子，往往写着坏字。'; }
+    else { tier = '失德'; note = '木射的规矩刻在柱子上：撞倒「贪」「滥」，扣得比得分还狠。'; }
+    sfx(s >= 4 ? 'win' : 'fail', .85);
+    this.res = {
+      title: tier,
+      lines: ['得分 ' + s + '　·　撞善 ' + this.good + ' 柱　撞恶 ' + this.bad + ' 柱'],
+      note
+    };
+    progress[1] = tier;
+  },
+  draw(){
+    ctx.save();
+    if (shakeT > 0) ctx.translate((Math.random()-.5)*shakeT, (Math.random()-.5)*shakeT);
+    cover(IMG.mushi, .18, 'rgba(206,180,132,.05)');
+    ctx.fillStyle = grain; ctx.globalAlpha = .5; ctx.fillRect(0,0,W,H); ctx.globalAlpha = 1;
+
+    for (const t of this.trail){
+      const p = pj(t.x, t.z);
+      ctx.globalAlpha = .12; ctx.fillStyle = '#3a2c1c';
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + 2, 10*p.s, 4.5*p.s, 0, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    const sorted = this.pillars.slice().sort((a,b)=> b.z - a.z);
+    for (const p of sorted){
+      const s = pj(p.x, p.z);
+      const hh = 76 * s.s, wd = 26 * s.s;
+      ctx.save();
+      ctx.globalAlpha = .3; ctx.fillStyle = '#2a1c0e';
+      ctx.beginPath(); ctx.ellipse(s.x + 5 * s.s, s.y + 2, wd * 1.15, wd * .42, 0, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.translate(s.x, s.y);
+      ctx.rotate(p.ang);
+      const body = ctx.createLinearGradient(-wd/2, 0, wd/2, 0);
+      if (p.good){
+        body.addColorStop(0, '#8c2b16'); body.addColorStop(.34, '#c04427');
+        body.addColorStop(.62, '#a8321e'); body.addColorStop(1, '#6f2110');
+      } else {
+        body.addColorStop(0, '#1b1813'); body.addColorStop(.34, '#3d372c');
+        body.addColorStop(.62, '#2b271f'); body.addColorStop(1, '#141210');
+      }
+      ctx.fillStyle = body;
+      rr(-wd/2, -hh, wd, hh, wd * .30); ctx.fill();
+      ctx.fillStyle = 'rgba(255,242,216,.16)';
+      rr(-wd/2 + wd*.16, -hh + 5, wd * .16, hh - 10, wd * .08); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,.22)';
+      rr(wd/2 - wd*.24, -hh + 5, wd * .14, hh - 10, wd * .07); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,.30)';
+      rr(-wd * .72, -6, wd * 1.44, 7, 3); ctx.fill();
+      ctx.restore();
+      if (p.ang < .2){
+        text(p.ch, s.x, s.y - hh * .44, Math.max(11, 19 * s.s), '#f8ecd6', { align:'center', base:'middle', w:700 });
+      }
+    }
+
+    const bp = pj(this.ball.x, this.ball.z);
+    if (this.phase !== 'done'){
+      ctx.save();
+      ctx.globalAlpha = .28; ctx.fillStyle = '#241806';
+      ctx.beginPath(); ctx.ellipse(bp.x + 2, bp.y + 3, 15*bp.s, 6.5*bp.s, 0, 0, 7); ctx.fill();
+      ctx.restore();
+      const g = ctx.createRadialGradient(bp.x - 5*bp.s, bp.y - 6*bp.s, 1, bp.x, bp.y, 16*bp.s);
+      g.addColorStop(0, '#a9855a'); g.addColorStop(.6, '#6d4f2e'); g.addColorStop(1, '#3a2716');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(bp.x, bp.y, 15*bp.s, 0, 7); ctx.fill();
+    }
+
+    if (this.drag && this.phase === 'aim'){
+      const d = { x: this.drag.x - bp.x, y: this.drag.y - bp.y };
+      const L = Math.hypot(d.x, d.y) || 1;
+      const pw = Math.min(L, 260) / 260;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(168,50,30,.8)'; ctx.lineWidth = 2; ctx.setLineDash([7, 7]);
+      ctx.beginPath(); ctx.moveTo(bp.x, bp.y);
+      ctx.lineTo(bp.x + d.x / L * (110 + 210 * pw), bp.y + d.y / L * (110 + 210 * pw));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(168,50,30,.85)';
+      ctx.beginPath(); ctx.arc(bp.x + d.x, bp.y + d.y, 5, 0, 7); ctx.fill();
+      ctx.restore();
+      ctx.save();
+      ctx.fillStyle = 'rgba(236,224,200,.35)'; rr(W/2 - 100, H - 96, 200, 5, 3); ctx.fill();
+      ctx.fillStyle = C.red2; rr(W/2 - 100, H - 96, 200 * pw, 5, 3); ctx.fill();
+      ctx.restore();
+    }
+
+    for (const f of this.floats){
+      ctx.globalAlpha = Math.max(0, 1 - f.t / 1.1);
+      text(f.txt, f.x, f.y, 22, f.c, { align:'center', w:700 });
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+
+    titleBar('木射', '十五柱球 · 唐');
+    text('球 ' + this.balls + ' / 3', W - 46, 72, 17, C.paper, { align:'right', ls:'2px' });
+    text('得 ' + Math.max(0, this.score), W - 46, 96, 15, 'rgba(236,224,200,.7)', { align:'right' });
+    hint(this.msg);
+
+    if (this.res) drawResult(this.res, ()=>{ this.enter(); });
+  },
+  down(p){
+    unlock();
+    if (this.res){ clickHot(p); return; }
+    if (clickHot(p)) return;
+    if (this.phase !== 'aim') return;
+    if (p.y < 690) this.drag = p;
+  },
+  move(p){
+    if (this.drag) this.drag = p;
+  },
+  up(p){
+    if (this.res){ clickHot(p); return; }
+    if (p.out){ this.drag = null; return; }
+    if (this.drag && this.phase === 'aim'){
+      const bp = pj(this.ball.x, this.ball.z);
+      const d = { x: p.x - bp.x, y: p.y - bp.y };
+      const L = Math.hypot(d.x, d.y) || 1;
+      if (L > 26 && d.y < -16){
+        const pw = Math.min(L, 260) / 260;
+        const S = pw * 760;
+        this.ball.vx = (d.x / L) * S / 380;
+        this.ball.vz = -(d.y / L) * S / (NY - HZ);
+        this.balls--; this.phase = 'roll'; this.haltT = 0;
+        sfx('tap', .55);
+        this.msg = '滚……';
+      }
+      this.drag = null;
+    }
+  }
+};
+
+/* ============================================================
+   第二关 · 糖画
+   ============================================================ */
+const CX = 640, CY = 392, SX = 208, SY = 246;
+function shapePts(nodes){ return nodes.map(n => ({ x: CX + n[0] * SX, y: CY + n[1] * SY })); }
+
+const SHAPES = [
+  { name:'蝴蝶', tol:40, nodes:[[0,-0.22],[0,0.46],[-0.26,-0.80],[-0.94,-0.56],[-0.86,-0.02],[-0.26,0.10],
+                                [0.26,-0.80],[0.94,-0.56],[0.86,-0.02],[0.26,0.10]],
+    edges:[[0,1],[0,2],[2,3],[3,4],[4,5],[5,0],[0,6],[6,7],[7,8],[8,9],[9,0]],
+    tip:'两处奇点 —— 从蝶首起笔，收于蝶尾' },
+  { name:'鲤鱼', tol:34, nodes:[[0.86,-0.46],[0.20,-0.55],[-0.30,-0.32],[-0.88,-0.66],[-0.62,-0.02],[-0.88,0.62],[-0.28,0.34],[0.20,0.52]],
+    edges:[[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,7],[7,0],[2,6]],
+    tip:'两处奇点 —— 从鱼脊起笔，横抹一条再绕身' },
+  { name:'蛟龙', tol:24, nodes:[[-0.90,-0.20],[-0.58,-0.52],[-0.22,-0.30],[0.10,-0.56],[0.42,-0.28],[0.70,-0.54],[0.92,-0.16],
+                                [0.62,0.14],[0.20,0.02],[-0.18,0.24],[-0.52,0.50],[-0.90,0.30],
+                                [-0.72,-0.86],[-0.98,-0.62],[0.08,-0.94],[-0.20,-0.86],[0.36,0.62],[0.66,0.72]],
+    edges:[[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9],[9,10],[10,11],
+           [0,12],[0,13],[12,13],[3,14],[3,15],[14,15],[11,16],[11,17],[16,17]],
+    tip:'角与爪都要绕回身上 —— 龙身长，最忌中途停手' }
+];
+
+const L2 = {
+  bgm:'tanghua',
+  enter(){ this.stage = 0; this.floats = []; this.load(0); },
+  load(i){
+    const S = SHAPES[i];
+    this.S = S;
+    this.nodes = shapePts(S.nodes);
+    this.edges = S.edges;
+    this.covered = new Set();
+    this.cur = -1; this.pouring = false; this.trail = [];
+    this.pen = { x:0, y:0 };
+    this.drift = 0; this.stall = 0; this.res = null; this.done = false;
+    this.t = 0;
+  },
+  update(dt){
+    this.t += dt;
+    if (this.done || this.res) return;
+    if (this.pouring){
+      this.stall += dt;
+      let best = 1e9;
+      for (let i = 0; i < this.edges.length; i++){
+        if (this.covered.has(i)) continue;
+        const [a, b] = this.edges[i];
+        let other = -1;
+        if (a === this.cur) other = b; else if (b === this.cur) other = a; else continue;
+        const A = this.nodes[this.cur], B = this.nodes[other];
+        const vx = B.x - A.x, vy = B.y - A.y, len2 = vx*vx + vy*vy || 1;
+        let tt = ((this.pen.x - A.x) * vx + (this.pen.y - A.y) * vy) / len2;
+        tt = Math.max(0, Math.min(1, tt));
+        const d = Math.hypot(this.pen.x - (A.x + vx*tt), this.pen.y - (A.y + vy*tt));
+        if (d < best) best = d;
+      }
+      if (best > this.S.tol){ this.drift += dt; if (this.drift > .22) this.fail('断 糖'); }
+      else this.drift = 0;
+      if (this.stall > 4.0) this.fail('糖 凝 了');
+    }
+  },
+  fail(msg){
+    sfx('break', .9); shake(7);
+    this.res = { title: msg, lines:['这一勺糖废了　·　图形须一笔不断'],
+      note:'糖画断裂不补：糖一凉就脆，接不回去。' };
+  },
+  win(){
+    this.done = true;
+    const tier = ['初尝', '入勺', '成画'][this.stage];
+    progress[2] = '通关';
+    sfx('win', .9);
+    this.res = { title: '糖画成了 · ' + tier,
+      lines:['图形 ' + this.S.name + '　一笔 ' + this.edges.length + ' 段'],
+      note:'一笔连成不是技艺的要求，是糖浆的成本：断一次，重来一勺。',
+      retryLabel: this.stage < SHAPES.length - 1 ? '下一图' : '从头再画' };
+  },
+  draw(){
+    ctx.save();
+    if (shakeT > 0) ctx.translate((Math.random()-.5)*shakeT, (Math.random()-.5)*shakeT);
+    cover(IMG.tanghua, .30, 'rgba(30,20,10,.12)');
+
+    ctx.save();
+    const sg = ctx.createLinearGradient(0, CY - 300, 0, CY + 300);
+    sg.addColorStop(0, 'rgba(104,100,90,.90)');
+    sg.addColorStop(.5, 'rgba(84,81,72,.87)');
+    sg.addColorStop(1, 'rgba(64,61,54,.90)');
+    ctx.fillStyle = sg;
+    rr(CX - 268, CY - 300, 536, 596, 12); ctx.fill();
+    ctx.strokeStyle = 'rgba(220,200,160,.22)'; ctx.lineWidth = 1;
+    rr(CX - 262, CY - 294, 524, 584, 10); ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(246,226,180,.42)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.setLineDash([13, 9]);
+    for (const [a, b] of this.edges){
+      ctx.beginPath(); ctx.moveTo(this.nodes[a].x, this.nodes[a].y); ctx.lineTo(this.nodes[b].x, this.nodes[b].y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+    for (const n of this.nodes){
+      ctx.fillStyle = 'rgba(246,226,180,.55)';
+      ctx.beginPath(); ctx.arc(n.x, n.y, 3.4, 0, 7); ctx.fill();
+    }
+
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const i of this.covered){
+      const [a, b] = this.edges[i];
+      ctx.strokeStyle = 'rgba(200,145,47,.92)'; ctx.lineWidth = 13;
+      ctx.shadowColor = 'rgba(255,190,90,.5)'; ctx.shadowBlur = 14;
+      ctx.beginPath(); ctx.moveTo(this.nodes[a].x, this.nodes[a].y); ctx.lineTo(this.nodes[b].x, this.nodes[b].y); ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,226,160,.55)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(this.nodes[a].x, this.nodes[a].y); ctx.lineTo(this.nodes[b].x, this.nodes[b].y); ctx.stroke();
+    }
+    ctx.restore();
+
+    if (this.trail.length > 1){
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(214,158,54,.95)'; ctx.lineWidth = 12;
+      ctx.shadowColor = 'rgba(255,190,90,.6)'; ctx.shadowBlur = 16;
+      ctx.beginPath(); ctx.moveTo(this.trail[0].x, this.trail[0].y);
+      for (let i = 1; i < this.trail.length; i++) ctx.lineTo(this.trail[i].x, this.trail[i].y);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,232,172,.6)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.pouring && this.cur >= 0){
+      const n = this.nodes[this.cur];
+      ctx.save();
+      const pulse = 1 + .18 * Math.sin(this.t * 8);
+      ctx.strokeStyle = 'rgba(240,220,180,.85)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(n.x, n.y, 12 * pulse, 0, 7); ctx.stroke();
+      ctx.restore();
+    }
+    if (!this.pouring && this.covered.size === 0){
+      for (const n of this.nodes){
+        ctx.save();
+        ctx.globalAlpha = .25 + .18 * Math.sin(this.t * 3);
+        ctx.fillStyle = '#f0dcae';
+        ctx.beginPath(); ctx.arc(n.x, n.y, 7, 0, 7); ctx.fill();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+
+    titleBar('糖画', '铜勺 · 石板');
+    text('第 ' + (this.stage + 1) + ' 图 · ' + this.S.name, W - 46, 72, 17, C.paper, { align:'right', ls:'2px' });
+    text('已走 ' + this.covered.size + ' / ' + this.edges.length + ' 段', W - 46, 96, 14, 'rgba(236,224,200,.7)', { align:'right' });
+    hint(this.pouring ? '贴着糖线走，不许抬勺' : this.S.tip + ' · 按住任意一点起笔');
+
+    if (this.res){
+      const retry = this.done ? ()=>{
+        if (this.stage < SHAPES.length - 1){ this.stage++; this.load(this.stage); } else { this.stage = 0; this.load(0); }
+      } : ()=>{ this.load(this.stage); };
+      drawResult(this.res, retry);
+    }
+  },
+  down(p){
+    unlock();
+    if (this.res){ clickHot(p); return; }
+    if (clickHot(p)) return;
+    if (this.done) return;
+    if (this.covered.size > 0) return;
+    let best = -1, bd = 34;
+    this.nodes.forEach((n, i) => { const d = Math.hypot(p.x - n.x, p.y - n.y); if (d < bd){ bd = d; best = i; } });
+    if (best >= 0){
+      this.cur = best; this.pouring = true; this.trail = [p]; this.pen = p;
+      this.drift = 0; this.stall = 0; sfx('sugar', .5);
+    }
+  },
+  move(p){
+    if (this.res) return;
+    this.pen = p;
+    if (!this.pouring) return;
+    this.stall = 0;
+    this.trail.push({ x:p.x, y:p.y });
+    if (this.trail.length > 600) this.trail.shift();
+    if (this.cur < 0) return;
+    let best = null;
+    for (let i = 0; i < this.edges.length; i++){
+      if (this.covered.has(i)) continue;
+      const [a, b] = this.edges[i];
+      let other = -1;
+      if (a === this.cur) other = b; else if (b === this.cur) other = a; else continue;
+      const A = this.nodes[this.cur], B = this.nodes[other];
+      const vx = B.x - A.x, vy = B.y - A.y, len2 = vx*vx + vy*vy || 1;
+      const tt = ((p.x - A.x) * vx + (p.y - A.y) * vy) / len2;
+      const tc = Math.max(0, Math.min(1, tt));
+      const d = Math.hypot(p.x - (A.x + vx*tc), p.y - (A.y + vy*tc));
+      if (tt > -.2 && (!best || d < best.d)) best = { i, other, t:tt, d };
+    }
+    if (best && best.d < this.S.tol && best.t > .9){
+      this.covered.add(best.i);
+      this.cur = best.other;
+      sfx('sugar', .22);
+      if (this.covered.size === this.edges.length) this.win();
+    }
+  },
+  up(p){
+    if (this.res){ clickHot(p); return; }
+    if (p.out){ this.pouring = false; return; }
+    if (this.pouring && !this.done && this.covered.size < this.edges.length){
+      this.fail('抬 勺 了');
+    }
+    this.pouring = false;
+  }
+};
+
+/* ============================================================
+   第三关 · 缂丝
+   ============================================================ */
+const COLS = 12, ROWS = 16, CW = 40, CH = 30, GX = 372, GY = 108;
+const PAL = [
+  { n:'朱砂', c:'#a8321e' }, { n:'石青', c:'#2f5b6e' },
+  { n:'石绿', c:'#4b6b4f' }, { n:'素绢', c:'#d9c8a4' }
+];
+function makePattern(){
+  const t = [];
+  for (let r = 0; r < ROWS; r++){
+    const line = [];
+    for (let c = 0; c < COLS; c++){
+      let v = 3;
+      const border = (r === 0 || r === ROWS - 1 || c === 0 || c === COLS - 1);
+      const d = Math.abs(c - 5.5) + Math.abs(r - 7.5) * 0.9;
+      if (border) v = 1;
+      else if (d <= 1.1) v = 1;
+      else if (d <= 3.2) v = 0;
+      else if ((r <= 2 || r >= ROWS - 3) && (c <= 2 || c >= COLS - 3)) v = 2;
+      line.push(v);
+    }
+    t.push(line);
+  }
+  return t;
+}
+
+const L3 = {
+  bgm:'kesi',
+  enter(){
+    this.target = makePattern();
+    this.grid = Array.from({ length: ROWS }, () => new Array(COLS).fill(-1));
+    this.sel = 0; this.runs = 0; this.paint = null; this.res = null;
+    this.shuttle = null; this.t = 0;
+  },
+  matchCount(){
+    let m = 0;
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (this.grid[r][c] === this.target[r][c]) m++;
+    return m;
+  },
+  cellAt(p){
+    if (p.x < GX || p.x > GX + COLS*CW || p.y < GY || p.y > GY + ROWS*CH) return null;
+    return { c: Math.floor((p.x - GX)/CW), r: Math.floor((p.y - GY)/CH) };
+  },
+  update(dt){
+    this.t += dt;
+    if (this.res) return;
+    let full = true;
+    for (let r = 0; r < ROWS && full; r++) for (let c = 0; c < COLS; c++) if (this.grid[r][c] < 0){ full = false; break; }
+    if (full) this.finish();
+  },
+  finish(){
+    if (this.res) return;
+    const total = ROWS * COLS;
+    const m = this.matchCount();
+    const R = m / total, N = this.runs;
+    let tier, note;
+    const BASE = 68;   // 按底样织满所需的最少梭数
+    if (R >= .93 && N <= BASE * 1.18){ tier = '一寸缂丝一寸金'; note = '色不乱，头不多——这样的手，一年也只出得了几匹。'; }
+    else if (R >= .74 && N <= BASE * 1.7){ tier = '值钱'; note = '花样守住了，断头略多。缂丝的账，就是这么算的。'; }
+    else { tier = '能卖'; note = '省了梭，丢了样。通经断纬的难处正在这里：想省，就得舍。'; }
+    progress[3] = tier;
+    sfx('win', .9);
+    this.res = { title: tier,
+      lines:['还原度 ' + Math.round(R*100) + '%　·　断头 ' + N + ' 个',
+             '成绩 = 还原度 ÷ 断头 → ' + (R / Math.max(1, N) * 100).toFixed(2)],
+      note };
+  },
+  draw(){
+    cover(IMG.kesi, .30, 'rgba(24,18,10,.14)');
+    ctx.save();
+    ctx.fillStyle = 'rgba(232,220,192,.93)';
+    rr(GX - 18, GY - 18, COLS*CW + 36, ROWS*CH + 36, 4); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(150,130,96,.22)'; ctx.lineWidth = 1;
+    for (let c = 0; c <= COLS; c++){
+      ctx.beginPath(); ctx.moveTo(GX + c*CW, GY); ctx.lineTo(GX + c*CW, GY + ROWS*CH); ctx.stroke();
+    }
+    ctx.restore();
+
+    for (let r = 0; r < ROWS; r++){
+      for (let c = 0; c < COLS; c++){
+        const x = GX + c*CW, y = GY + r*CH;
+        const v = this.grid[r][c], tg = this.target[r][c];
+        ctx.save();
+        ctx.globalAlpha = v < 0 ? .46 : .16;
+        ctx.fillStyle = PAL[tg].c;
+        ctx.fillRect(x + 1, y + 1, CW - 2, CH - 2);
+        ctx.restore();
+        if (v < 0){
+          ctx.save();
+          ctx.strokeStyle = 'rgba(120,100,70,.16)'; ctx.lineWidth = 1;
+          ctx.strokeRect(x + 1.5, y + 1.5, CW - 3, CH - 3);
+          ctx.restore();
+        }
+        if (v >= 0){
+          ctx.fillStyle = PAL[v].c;
+          ctx.fillRect(x + .5, y + .5, CW - 1, CH - 1);
+          ctx.save();
+          ctx.globalAlpha = .18; ctx.fillStyle = '#fff';
+          ctx.fillRect(x + .5, y + .5, CW - 1, 2);
+          ctx.globalAlpha = .1; ctx.fillStyle = '#000';
+          ctx.fillRect(x + .5, y + CH - 2.5, CW - 1, 2);
+          ctx.restore();
+        }
+      }
+    }
+    for (let r = 0; r < ROWS; r++){
+      let full = true;
+      for (let c = 0; c < COLS; c++) if (this.grid[r][c] < 0){ full = false; break; }
+      if (full){
+        ctx.save(); ctx.strokeStyle = 'rgba(168,50,30,.55)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(GX, GY + (r+1)*CH - .5); ctx.lineTo(GX + COLS*CW, GY + (r+1)*CH - .5); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (this.shuttle){
+      const s = this.shuttle;
+      const gx = GX + (s.to + .5) * CW, gy = GY + (s.r + .5) * CH;
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.fillStyle = '#6b4a2a';
+      ctx.beginPath();
+      ctx.moveTo(-26, 0); ctx.quadraticCurveTo(-6, -8, 26, 0); ctx.quadraticCurveTo(-6, 8, -26, 0);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(240,220,180,.5)';
+      ctx.beginPath(); ctx.ellipse(-2, 0, 12, 2.4, 0, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+
+    titleBar('缂丝', '通经断纬 · 一寸一寸');
+    text('断头 ' + this.runs, W - 46, 72, 17, this.runs > 78 ? '#e08b6a' : C.paper, { align:'right', ls:'2px' });
+    text('还原 ' + Math.round(this.matchCount() / (ROWS*COLS) * 100) + '%', W - 46, 96, 14, 'rgba(236,224,200,.7)', { align:'right' });
+
+    const px0 = GX, py0 = GY + ROWS*CH + 26;
+    PAL.forEach((p, i) => {
+      const x = px0 + i * 134, y = py0;
+      const on = this.sel === i;
+      ctx.save();
+      ctx.fillStyle = p.c; rr(x, y, 64, 38, 3); ctx.fill();
+      ctx.strokeStyle = on ? '#a8321e' : 'rgba(40,30,18,.5)';
+      ctx.lineWidth = on ? 3 : 1;
+      rr(x - 2, y - 2, 68, 42, 4); ctx.stroke();
+      ctx.restore();
+      text(p.n, x + 74, y + 20, 14, on ? '#8c2b16' : 'rgba(28,22,14,.92)', { base:'middle', w: on ? 700 : 500, ls:'1px' });
+      HOT.push({ x, y, w:118, h:42, fn:()=>{ this.sel = i; sfx('tap', .4); } });
+    });
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(22,17,11,.55)';
+    rr(962, GY, 268, 232, 4); ctx.fill();
+    ctx.restore();
+    text('机 上 记 事', 986, GY + 34, 15, 'rgba(236,224,200,.85)', { ls:'3px' });
+    wrap('每拖一次梭，记一个断头。同一个颜色挨着织，便能省下断头；可花样要求换色，省与不省之间，就是缂丝的账。', 224, 13)
+      .forEach((ln, k) => text(ln, 986, GY + 68 + k * 22, 13, 'rgba(226,214,188,.72)'));
+
+    btn(962, GY + 260, 268, 46, '下 机 结 算', ()=>{ this.finish(); }, { size:17 });
+    hint('选一色，在格子上横拖——一次拖拽 = 一个断头；按底样织满即结算');
+
+    if (this.res) drawResult(this.res, ()=>{ this.enter(); });
+  },
+  down(p){
+    unlock();
+    if (this.res){ clickHot(p); return; }
+    if (clickHot(p)) return;
+    const cell = this.cellAt(p);
+    if (!cell) return;
+    this.runs++;
+    this.paint = { r: cell.r, from: cell.c, to: cell.c };
+    this.grid[cell.r][cell.c] = this.sel;
+    this.shuttle = { r: cell.r, to: cell.c };
+    sfx('loom', .5);
+  },
+  move(p){
+    if (this.res || !this.paint) return;
+    const cell = this.cellAt(p);
+    if (!cell || cell.r !== this.paint.r) return;
+    const lo = Math.min(this.paint.from, cell.c), hi = Math.max(this.paint.from, cell.c);
+    for (let c = lo; c <= hi; c++) this.grid[this.paint.r][c] = this.sel;
+    this.paint.to = cell.c;
+    this.shuttle = { r: this.paint.r, to: cell.c };
+  },
+  up(p){
+    if (this.res){ clickHot(p); return; }
+    this.paint = null;
+    this.shuttle = null;
+  }
+};
+
+/* ============================================================
+   第四关 · 牵星术
+   ============================================================ */
+const HZ4 = 520;
+function boardH(i){ return 40 + (i - 1) * 24; }
+const STAGES = [
+  { star:[880, 336], idx:7, starName:'北极星', hint:'晴夜无云，北极星悬于船头', conv:0, need:7 },
+  { star:[905, 408], idx:4, starName:'华盖星', hint:'北天有云，只余华盖星可看', conv:3, need:7 },
+  { star:[862, 288], idx:9, starName:'北极星', hint:'洋流推船南行，读数须知其差', conv:-3, need:6 }
+];
+const ROUTES = [
+  { t:'甲 · 用辛酉针，三更', v:7, d:'北极出地七指' },
+  { t:'乙 · 用辰巽针，五更', v:6, d:'北极出地六指' },
+  { t:'丙 · 用坤申针，一更', v:9, d:'北极出地九指' }
+];
+
+const L4 = {
+  bgm:'qianxing',
+  enter(){
+    this.stage = 0; this.res = null; this.t = 0;
+    this.stars = [];
+    let seed = 7;
+    const rnd = ()=>{ seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+    for (let i = 0; i < 160; i++) this.stars.push({ x: rnd()*W, y: rnd()*460, r: rnd()*1.5 + .4, p: rnd()*6.28, s: .5 + rnd() });
+    this.reset();
+  },
+  reset(){
+    this.board = 7; this.bottom = 566; this.hold = 0; this.phase = 'measure'; this.hz = HZ4;
+    this.star = STAGES[this.stage].star;
+    this.reading = 0; this.wrongT = 0; this.msg = '';
+  },
+  update(dt){
+    this.t += dt;
+    for (const s of this.stars) s.p += dt * s.s;
+    this.hz = HZ4 + 9 * Math.sin(this.t * 0.8);
+    if (this.phase === 'measure'){
+      const S = STAGES[this.stage];
+      const h = boardH(this.board);
+      const bAl = Math.abs(this.bottom - this.hz) < 7;
+      const sAl = Math.abs((this.bottom - h) - S.star[1]) < 6.5;
+      if (bAl && sAl){
+        this.hold += dt;
+        if (this.hold > .75){
+          this.phase = 'route';
+          this.reading = this.board;
+          this.msg = '读数 · ' + numCN(this.board) + '指';
+          sfx('bell', .9);
+        }
+      } else this.hold = Math.max(0, this.hold - dt * 2);
+    }
+    if (this.wrongT > 0) this.wrongT -= dt;
+  },
+  pick(i){
+    const S = STAGES[this.stage];
+    if (ROUTES[i].v !== S.need){
+      sfx('fail', .85); shake(8); this.wrongT = 1.2;
+      this.msg = '触礁 —— 航位差了';
+      return;
+    }
+    sfx('bell', .8);
+    if (this.stage < 2){ this.stage++; this.reset(); this.msg = ''; }
+    else {
+      progress[4] = '过洋';
+      sfx('win', .9);
+      this.res = { title:'过 洋',
+        lines:['三段航程 · 读数尽合', '针路簿与你所见，一致'],
+        note:'牵星术不玄：一块乌木贴着海平线，星落在尺头，几指就是几度。船走得再远，也是靠这个。' };
+    }
+  },
+  draw(){
+    ctx.save();
+    if (shakeT > 0) ctx.translate((Math.random()-.5)*shakeT, (Math.random()-.5)*shakeT);
+    cover(IMG.qianxing, .35, 'rgba(10,16,24,.35)');
+
+    for (const s of this.stars){
+      const a = .25 + .55 * (0.5 + 0.5 * Math.sin(s.p));
+      ctx.globalAlpha = a * (1 - Math.max(0, s.y) / 620);
+      ctx.fillStyle = '#f2ead4';
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    const st = this.star;
+    ctx.save();
+    const gl = ctx.createRadialGradient(st[0], st[1], 0, st[0], st[1], 46);
+    gl.addColorStop(0, 'rgba(255,246,214,.95)');
+    gl.addColorStop(.25, 'rgba(255,236,180,.35)');
+    gl.addColorStop(1, 'rgba(255,236,180,0)');
+    ctx.fillStyle = gl;
+    ctx.beginPath(); ctx.arc(st[0], st[1], 46, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fffdf2';
+    ctx.beginPath(); ctx.arc(st[0], st[1], 3.6 + Math.sin(this.t*2.2)*.5, 0, 7); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    const hg = ctx.createLinearGradient(0, this.hz - 26, 0, this.hz + 26);
+    hg.addColorStop(0, 'rgba(240,220,170,0)');
+    hg.addColorStop(.5, 'rgba(240,220,170,.30)');
+    hg.addColorStop(1, 'rgba(240,220,170,0)');
+    ctx.fillStyle = hg; ctx.fillRect(0, this.hz - 26, W, 52);
+    ctx.strokeStyle = 'rgba(246,232,198,.6)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, this.hz); ctx.lineTo(W, this.hz); ctx.stroke();
+    ctx.restore();
+
+    const h = boardH(this.board);
+    const bx = 430, by = this.bottom - h;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+    const bg = ctx.createLinearGradient(bx, by, bx, by + h);
+    bg.addColorStop(0, '#4a3520'); bg.addColorStop(.5, '#2f2114'); bg.addColorStop(1, '#1c1409');
+    ctx.fillStyle = bg;
+    rr(bx, by, 300, h, 3); ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = 'rgba(200,166,110,.5)'; ctx.lineWidth = 1;
+    rr(bx, by, 300, h, 3); ctx.stroke();
+    for (let i = 1; i < 6; i++){
+      const y = by + h * i / 6;
+      ctx.beginPath(); ctx.moveTo(bx + 8, y); ctx.lineTo(bx + 26, y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(bx + 274, y); ctx.lineTo(bx + 292, y); ctx.stroke();
+    }
+    ctx.restore();
+    text(numCN(this.board), bx + 150, by + h/2 + 1, Math.min(46, h * .5), 'rgba(232,196,130,.85)', { align:'center', base:'middle', w:700 });
+    ctx.save();
+    ctx.strokeStyle = Math.abs(this.bottom - this.hz) < 7 ? 'rgba(168,50,30,.95)' : 'rgba(232,196,130,.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx, this.bottom); ctx.lineTo(bx + 300, this.bottom); ctx.stroke();
+    ctx.restore();
+
+    const sst = STAGES[this.stage].star;
+    ctx.save();
+    const aligned = Math.abs((this.bottom - h) - sst[1]) < 6.5;
+    ctx.strokeStyle = aligned ? 'rgba(255,226,160,.85)' : 'rgba(240,220,180,.35)';
+    ctx.lineWidth = aligned ? 1.6 : 1;
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath(); ctx.moveTo(bx + 300, by); ctx.lineTo(sst[0] - 10, sst[1]); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    if (this.hold > 0){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(168,50,30,.9)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(bx + 306, by, 11, -Math.PI/2, -Math.PI/2 + Math.PI*2 * Math.min(1, this.hold/.75)); ctx.stroke();
+      ctx.restore();
+    }
+
+    for (let i = 1; i <= 12; i++){
+      const x = 34, y = 130 + (i - 1) * 34;
+      const on = this.board === i;
+      ctx.save();
+      ctx.fillStyle = on ? 'rgba(168,50,30,.9)' : 'rgba(28,22,16,.55)';
+      rr(x, y, 46, 28, 2); ctx.fill();
+      ctx.strokeStyle = on ? 'rgba(255,220,180,.6)' : 'rgba(200,180,140,.25)'; ctx.lineWidth = 1;
+      rr(x, y, 46, 28, 2); ctx.stroke();
+      ctx.restore();
+      text(numCN(i), x + 23, y + 15, 13, on ? '#fdf3e2' : 'rgba(232,220,196,.6)', { align:'center', base:'middle' });
+      HOT.push({ x, y, w:46, h:28, fn:()=>{ this.board = i; sfx('tap', .35); this.hold = 0; } });
+    }
+    text('板 号', 34, 118, 12, 'rgba(232,220,196,.6)', { ls:'2px' });
+
+    const S = STAGES[this.stage];
+    ctx.save();
+    ctx.fillStyle = 'rgba(22,17,11,.55)';
+    rr(962, 96, 274, 176, 4); ctx.fill();
+    ctx.restore();
+    text('第 ' + ['一','二','三'][this.stage] + ' 段航程', 986, 130, 14, 'rgba(236,224,200,.8)', { ls:'2px' });
+    wrap(S.hint, 226, 14).forEach((ln, k) => text(ln, 986, 164 + k * 24, 14, 'rgba(226,214,188,.78)'));
+
+    if (this.phase === 'route'){
+      ctx.save();
+      ctx.fillStyle = 'rgba(22,17,11,.6)';
+      rr(962, 288, 274, 300, 4); ctx.fill();
+      ctx.restore();
+      text('针 路 簿', 986, 320, 14, 'rgba(236,224,200,.8)', { ls:'4px' });
+      text('读数 ' + numCN(this.reading) + '指' + (S.conv ? '（' + (S.conv > 0 ? '华盖低，加三指' : '洋流向南，减三指') + '）' : ''), 986, 346, 12, 'rgba(232,196,130,.9)');
+      ROUTES.forEach((r, i) => {
+        const y = 366 + i * 72, x = 978;
+        const hv = over(x, y, 242, 60);
+        ctx.save();
+        ctx.fillStyle = hv ? 'rgba(168,50,30,.55)' : 'rgba(236,224,200,.08)';
+        rr(x, y, 242, 60, 3); ctx.fill();
+        ctx.strokeStyle = 'rgba(232,196,130,.25)'; ctx.lineWidth = 1;
+        rr(x, y, 242, 60, 3); ctx.stroke();
+        ctx.restore();
+        text(r.t, x + 12, y + 24, 14, '#e8dcc4');
+        text(r.d, x + 12, y + 46, 12, 'rgba(226,214,188,.65)');
+        HOT.push({ x, y, w:242, h:60, fn:()=>this.pick(i) });
+      });
+    }
+
+    titleBar('牵星术', '过洋牵星 · 明');
+    hint(this.phase === 'measure' ? '选板号，把木尺下缘压住海平线、上缘切星——船在起伏，等它平的那一瞬' : '照读数，在针路簿里选一条');
+    if (this.msg) text(this.msg, W/2, 640, 16, this.wrongT > 0 ? '#e08b6a' : 'rgba(240,230,210,.9)', { align:'center', ls:'2px' });
+    ctx.restore();
+
+    if (this.res) drawResult(this.res, ()=>{ this.stage = 0; this.res = null; this.reset(); });
+  },
+  down(p){
+    unlock();
+    if (this.res){ clickHot(p); return; }
+    if (clickHot(p)) return;
+    if (this.phase !== 'measure') return;
+    const h = boardH(this.board), bx = 430, by = this.bottom - h;
+    if (p.x >= bx - 30 && p.x <= bx + 330 && p.y >= by - 20 && p.y <= this.bottom + 20) this.dragging = true;
+  },
+  move(p){
+    if (this.res || !this.dragging) return;
+    this.bottom = Math.max(400, Math.min(610, p.y));
+    this.hold = 0;
+  },
+  up(p){
+    if (this.res){ clickHot(p); return; }
+    this.dragging = false;
+  }
+};
+function numCN(n){ return ['','一','二','三','四','五','六','七','八','九','十','十一','十二'][n] || String(n); }
+
+/* ============================================================
+   主循环
+   ============================================================ */
+let last = 0;
+function loop(t){
+  const dt = Math.min(.05, (t - last) / 1000 || 0);
+  last = t;
+  if (shakeT > 0) shakeT = Math.max(0, shakeT - dt * 26);
+  HOT = [];
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (scene){
+    scene.update(dt);
+    scene.draw();
+  }
+  ctx.drawImage(grain, 0, 0);
+  ctx.fillStyle = vignette(); ctx.fillRect(0, 0, W, H);
+  cv.style.cursor = HOT.some(h => over(h.x, h.y, h.w, h.h)) ? 'pointer' : 'default';
+  requestAnimationFrame(loop);
+}
+
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); const p = pt(e); M = p; unlock();
+  if (scene && scene.down) scene.down(p);
+});
+cv.addEventListener('pointermove', e => {
+  const p = pt(e); M = p;
+  if (scene && scene.move) scene.move(p);
+});
+cv.addEventListener('pointerup', e => {
+  const p = pt(e);
+  if (scene && scene.up) scene.up(p);
+  else clickHot(p);
+});
+cv.addEventListener('pointerleave', e => {
+  if (scene && scene.up) scene.up({ x:-999, y:-999, out:true });
+});
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------------- 启动 ---------------- */
+function start(){
+  initAudio();
+  go(MENU);
+  const veil = document.getElementById('veil');
+  veil.classList.add('off');
+  setTimeout(()=>{ if (veil && veil.parentNode) veil.parentNode.removeChild(veil); }, 900);
+  requestAnimationFrame(t => { last = t; loop(t); });
+}
+(function boot(){
+  const keys = Object.keys(A.img);
+  let n = 0;
+  const bar = document.querySelector('#veil .bar i');
+  const done = () => { bar.style.width = (n / keys.length * 100) + '%'; if (n === keys.length) setTimeout(start, 260); };
+  keys.forEach(k => {
+    const im = new Image();
+    im.onload = () => { IMG[k] = im; n++; done(); };
+    im.onerror = () => { n++; done(); };
+    im.src = HOST + A.img[k];
+  });
+})();
+</script>
+</body>
+</html>
